@@ -15,8 +15,8 @@ OFFW(off, s) = (off+1):(off+length(s))
 # Build a minimal valid SPECMAN/SPECIRM byte vector for error-path tests.
 function make_jws(; id="SPECMAN", instrument="FT/IR-4600typeA",
                     xunit=0x00, ymode=0x03, npoints=4,
-                    firstx=1000.0, deltax=1.0)
-    n = 0x740 + npoints * 4
+                    firstx=1000.0, deltax=1.0, xblock=Float32[], yblock=Float32[])
+    n = 0x740 + length(xblock) * 4 + npoints * 4
     b = zeros(UInt8, n)
     b[1:4] = collect(b"L~S ")
     b[OFFW(0x08, id)] = Vector{UInt8}(id)
@@ -30,8 +30,18 @@ function make_jws(; id="SPECMAN", instrument="FT/IR-4600typeA",
     b[0xA4+1] = ymode
     b[0xC8+1:0xC8+8] = reinterpret(UInt8, [htol(Int64(npoints * 4))])
     b[OFFW(0x140, instrument)] = Vector{UInt8}(instrument)
+    b[0xC4+1:0xC4+4] = reinterpret(UInt8, [htol(Int32(length(xblock) * 4))])
+    isempty(xblock) || (b[0x740+1:0x740+4*length(xblock)] = reinterpret(UInt8, htol.(xblock)))
+    isempty(yblock) || (b[end-4*npoints+1:end] = reinterpret(UInt8, htol.(yblock)))
     return b
 end
+
+# Synthetic NRS Raman file: explicit non-linear x block, then the y block.
+const RAMAN_X = Float32[100.0, 101.5, 102.9, 104.2]
+const RAMAN_Y = Float32[170, 180, 400, 175]
+make_raman_jws(; xblock=RAMAN_X, kwargs...) =
+    make_jws(; instrument="NRS-5100", xunit=0x01, ymode=0x0e, firstx=100.0,
+             deltax=0.0, xblock=xblock, yblock=RAMAN_Y, kwargs...)
 
 function write_jws(bytes)
     path = tempname() * ".jws"
@@ -523,7 +533,7 @@ end
     @test_throws "unrecognized binary variant" JASCOSpectrum(write_jws(make_jws(id="FOOBAR")))
 
     # Unsupported instrument
-    @test_throws "unsupported instrument" JASCOSpectrum(write_jws(make_jws(instrument="NRS-5100")))
+    @test_throws "unsupported instrument" JASCOSpectrum(write_jws(make_jws(instrument="FP-8500")))
 
     # x-unit / instrument mismatch (FTIR but nm code)
     @test_throws "x-unit code" JASCOSpectrum(write_jws(make_jws(xunit=0x03)))
@@ -586,6 +596,44 @@ end
     bg = JASCOSpectrum(write_jws(make_jws(ymode=0x08)))
     @test bg.yunits == "INTENSITY"
     @test bg.metadata["Channel"] == "Background"
+end
+
+@testset "binary Raman (NRS, explicit x block)" begin
+    b = make_raman_jws()
+    setfield(off, v) = (b[off+1:off+sizeof(v)] = reinterpret(UInt8, [htol(v)]))
+    setfield(0x354, 1.5f0)
+    setfield(0x358, 785.3f0)
+    setfield(0x36C, Int32(1800))
+    setfield(0x384, Int32(6))
+    setfield(0x388, 0.64f0)
+    setfield(0x414, 250.0f0)
+    setfield(0x41C, 120.0f0)
+    s = JASCOSpectrum(write_jws(b))
+    @test israman(s)
+    @test s.spectrometer == "NRS-5100"
+    @test s.xunits == "1/CM"
+    @test s.yunits == "INTENSITY"
+    @test s.x == Float64.(RAMAN_X)
+    @test s.y == Float64.(RAMAN_Y)
+    @test !haskey(s.metadata, "DELTAX")
+    @test s.metadata["Laser power"] == 1.5f0
+    @test s.metadata["Laser wavelength"] == 785.3f0
+    @test s.metadata["Grating"] == 1800
+    @test s.metadata["Accumulation"] == 6
+    @test s.metadata["Resolution"] == 0.64f0
+    @test s.metadata["Center wavenumber"] == 250.0f0
+    @test s.metadata["Exposure"] == 120.0f0
+
+    # Onboard-firmware variant
+    @test israman(JASCOSpectrum(write_jws(make_raman_jws(id="SPECIRM"))))
+
+    # Missing, unsorted, or mismatched x block
+    @test_throws "x-axis block is 0 bytes" JASCOSpectrum(write_jws(make_raman_jws(xblock=Float32[])))
+    @test_throws "not monotonic" JASCOSpectrum(write_jws(make_raman_jws(xblock=Float32[100, 103, 101, 104])))
+    @test_throws "declares FIRSTX" JASCOSpectrum(write_jws(make_raman_jws(firstx=200.0)))
+
+    # An x block in a linear-grid (FTIR) file is an unknown variant.
+    @test_throws "x-axis block is 16 bytes" JASCOSpectrum(write_jws(make_jws(xblock=RAMAN_X)))
 end
 
 @testset "keyword and copy constructors (2.0)" begin

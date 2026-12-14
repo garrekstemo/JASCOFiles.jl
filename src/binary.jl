@@ -3,9 +3,10 @@
 #   .jws  format id "SPECMAN"  - written by the desktop Spectra Manager software
 #   .jrs  format id "SPECIRM"  - written by the spectrometer's onboard firmware
 # Both have an identical fixed-offset header and a trailing little-endian
-# Float32 data block, so one reader serves both. Reverse-engineered and
-# validated against FT/IR-4600 and V-730 files; see
-# docs/superpowers/specs/2026-06-04-jws-binary-reader-design.md.
+# Float32 data block, so one reader serves both. Raman (NRS) files have a
+# non-linear CCD axis, stored as an explicit Float32 x block ahead of the y
+# block. Reverse-engineered and validated against FT/IR-4600, V-730 and
+# NRS-5100 files; see docs/superpowers/specs/2026-06-04-jws-binary-reader-design.md.
 
 const JWS_MAGIC = b"L~S "
 const JWS_VERSION = "R2.0.0"
@@ -26,6 +27,7 @@ const OFF_XUNIT      = 0xA0   # descriptor tag at 0-based 0xA0..0xA7:
 #                               0xA0 x-unit code; 0xA1..0xA3 = 01 00 10;
 #                               0xA4 y-mode code; 0xA5..0xA7 = 00 00 00
 const OFF_YMODE      = 0xA4
+const OFF_XDATALEN   = 0xC4   # explicit x-block length in bytes; 0 = linear grid
 const OFF_DATALEN    = 0xC8
 const OFF_INSTRUMENT = 0x140
 const OFF_SERIAL     = 0x160
@@ -41,9 +43,23 @@ const YMODE_YUNITS = Dict{UInt8,String}(
     0x08 => "INTENSITY",   # single-beam, FTIR background channel
     0x09 => "INTENSITY",   # single-beam, reference channel
     0x0a => "INTENSITY",   # single-beam, sample channel
+    0x0e => "INTENSITY",   # Raman CCD counts (NRS series)
 )
 const YMODE_CHANNEL = Dict{UInt8,String}(
     0x08 => "Background", 0x09 => "Reference", 0x0a => "Sample")
+
+# Raman acquisition settings: metadata key -> (offset, type). Each field was
+# matched to the NRS-5100's own CSV export of the same spectrum. Keys are the
+# export's English names; values are numeric, in the units noted.
+const RAMAN_FIELDS = (
+    "Laser power"       => (0x354, Float32),   # mW
+    "Laser wavelength"  => (0x358, Float32),   # nm
+    "Grating"           => (0x36C, Int32),     # lines/mm
+    "Accumulation"      => (0x384, Int32),
+    "Resolution"        => (0x388, Float32),   # cm^-1
+    "Center wavenumber" => (0x414, Float32),   # cm^-1
+    "Exposure"          => (0x41C, Float32),   # s
+)
 
 # Read a little-endian scalar of type T at 0-based byte offset `off`.
 function read_le(::Type{T}, b::Vector{UInt8}, off::Integer) where {T}
@@ -69,8 +85,10 @@ function _instrument_kind(instrument::AbstractString, fname::AbstractString)
         return ("INFRARED SPECTRUM", "1/CM", 0x00)
     elseif startswith(instrument, "V-")
         return ("", "NANOMETERS", 0x03)
+    elseif startswith(instrument, "NRS-")
+        return ("RAMAN SPECTRUM", "1/CM", 0x01)
     else
-        throw(ArgumentError("$fname: unsupported instrument '$instrument'; only FTIR and UV-Vis are supported — please share this file"))
+        throw(ArgumentError("$fname: unsupported instrument '$instrument'; only FTIR, Raman (NRS) and UV-Vis are supported — please share this file"))
     end
 end
 
@@ -120,25 +138,37 @@ function _read_jws(path::AbstractString; encoding=enc"SHIFT-JIS")
     # exactly at the end of the fixed header. Any other offset means an
     # unknown variant (e.g. appended blocks) — refuse rather than decode
     # garbage.
-    doff = n - datalen
+    xlen = Int(read_le(Int32, bytes, OFF_XDATALEN))
+    expected_xlen = datatype == "RAMAN SPECTRUM" ? datalen : 0
+    xlen == expected_xlen ||
+        throw(ArgumentError("$fname: x-axis block is $xlen bytes, expected $expected_xlen; please share this file"))
+    doff = n - datalen - xlen
     doff == JWS_DATA_OFFSET ||
         throw(ArgumentError("$fname: unexpected data layout (data block at byte $doff, expected $(Int(JWS_DATA_OFFSET))); please share this file"))
 
     firstx = read_le(Float64, bytes, OFF_FIRSTX)
     deltax = read_le(Float64, bytes, OFF_DELTAX)
 
-    # 8. DELTAX must be usable. The x-axis is reconstructed from
+    # 8. x-axis. Raman stores it explicitly (DELTAX is 0 in those files).
+    # Otherwise DELTAX must be usable: the x-axis is reconstructed from
     # FIRSTX + DELTAX*(0:npoints-1); the stored LASTX field (OFF_LASTX) is
     # informational and is NOT a hard check — real files can store a LASTX that
     # disagrees with the actual grid (e.g. a truncated V-730 reflectance scan
     # that records the configured end but only a few acquired points). Using
     # `isfinite(deltax) && deltax != 0` keeps a corrupt step from producing a
     # NaN/Inf grid.
-    (isfinite(deltax) && deltax != 0) ||
-        throw(ArgumentError("$fname: invalid DELTAX=$deltax"))
-
-    y = Float64.(ltoh.(reinterpret(Float32, bytes[doff+1:n])))
-    x = collect(firstx .+ deltax .* (0:npoints-1))
+    if xlen > 0
+        x = Float64.(ltoh.(reinterpret(Float32, bytes[doff+1:doff+xlen])))
+        issorted(x) || issorted(x; rev=true) ||
+            throw(ArgumentError("$fname: x-axis block is not monotonic; please share this file"))
+        abs(x[1] - firstx) <= max(1e-4 * abs(firstx), 1e-4) ||
+            throw(ArgumentError("$fname: x-axis block starts at $(x[1]) but header declares FIRSTX=$firstx"))
+    else
+        (isfinite(deltax) && deltax != 0) ||
+            throw(ArgumentError("$fname: invalid DELTAX=$deltax"))
+        x = collect(firstx .+ deltax .* (0:npoints-1))
+    end
+    y = Float64.(ltoh.(reinterpret(Float32, bytes[doff+xlen+1:n])))
 
     epoch = read_le(Int32, bytes, OFF_EPOCH)   # Unix epoch, UTC (Int32 field -> year-2038 ceiling)
     date = epoch > 0 ? unix2datetime(epoch) : nothing
@@ -156,12 +186,17 @@ function _read_jws(path::AbstractString; encoding=enc"SHIFT-JIS")
         "YUNITS" => yunits,
         "FIRSTX" => firstx,
         "LASTX" => last(x),
-        "DELTAX" => deltax,
         "NPOINTS" => npoints,
         "Serial Number" => serial,
         "Comment" => comment,
         "Format" => "$fileid $version",
     )
+    xlen == 0 && (metadata["DELTAX"] = deltax)   # linear grids only
+    if datatype == "RAMAN SPECTRUM"
+        for (key, (off, T)) in RAMAN_FIELDS
+            metadata[key] = read_le(T, bytes, off)
+        end
+    end
     haskey(YMODE_CHANNEL, ymode) && (metadata["Channel"] = YMODE_CHANNEL[ymode])
 
     return JASCOSpectrum(title, date, instrument, datatype, xunits, yunits, x, y, metadata)

@@ -73,7 +73,7 @@ s.metadata["Light source"]  # "Standard light source"
 | Instrument | `datatype` field | CSV | Modern binary | Legacy binary |
 |------------|------------------|-----|---------------|---------------|
 | FTIR | `"INFRARED SPECTRUM"` | ✓ | ✓ | ✓ |
-| Raman | `"RAMAN SPECTRUM"` | ✓ | — | ✓ (NRS series) |
+| Raman | `"RAMAN SPECTRUM"` | ✓ | ✓ (NRS series) | ✓ (NRS series) |
 | UV-Vis | `"UV/VIS SPECTRUM"` or blank | ✓ | ✓ | — |
 
 Binary dates are stored by the instrument in UTC and returned as such; CSV

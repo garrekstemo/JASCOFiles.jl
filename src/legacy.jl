@@ -33,11 +33,6 @@ const LEGACY_XUNIT_KINDS = Dict{UInt8,String}(
     0x01 => "RAMAN SPECTRUM",
 )
 
-# Legacy-only y-mode codes, extending the modern YMODE_YUNITS vocabulary.
-const LEGACY_YMODE_EXTRA = Dict{UInt8,String}(
-    0x0e => "INTENSITY",   # Raman CCD counts (NRS series; CSV-verified)
-)
-
 # FTIR module id in ModuleInfo. The MeasParam tag namespace is per module
 # type (Raman NRS files reuse the same tag numbers with different meanings),
 # so named tags below apply to FTIR modules only.
@@ -312,7 +307,6 @@ function _read_legacy_jws(path::AbstractString)
         throw(ArgumentError("$fname: unsupported x-unit code 0x$(string(xunit_code, base=16)); please share this file"))
     datatype = LEGACY_XUNIT_KINDS[xunit_code]
     yunits = ycode <= 0xFF && haskey(YMODE_YUNITS, UInt8(ycode)) ? YMODE_YUNITS[UInt8(ycode)] :
-             ycode <= 0xFF && haskey(LEGACY_YMODE_EXTRA, UInt8(ycode)) ? LEGACY_YMODE_EXTRA[UInt8(ycode)] :
              throw(ArgumentError("$fname: unrecognized y-mode code 0x$(string(ycode, base=16)); please share this file"))
 
     yd = _cfb_stream(c, tree["Y-Data"])
