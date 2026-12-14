@@ -68,8 +68,8 @@ Because `DATA TYPE` is blank, UV-Vis files cannot be recognised by the string `"
 
 ## Binary files (`.jws` / `.jrs`)
 
-`JASCOSpectrum(path)` also reads JASCO's native binary spectra directly (FTIR and
-UV-Vis). Two on-disk formats share one container (`SPECMAN R2.0.0`):
+`JASCOSpectrum(path)` also reads JASCO's native binary spectra directly (FTIR,
+Raman, and UV-Vis). Two on-disk formats share one container (`SPECMAN R2.0.0`):
 
 - **`.jws`** — written by the desktop **Spectra Manager** software (header
   stamped `SPECMAN`, `i80x86`, `MSVC`).
@@ -79,7 +79,8 @@ UV-Vis). Two on-disk formats share one container (`SPECMAN R2.0.0`):
 The spectral data is identical between them; only the writer-provenance header
 fields differ. Both decode to the same `JASCOSpectrum`.
 
-Little-endian, fixed-offset header, then a trailing `Float32` data block:
+Little-endian, fixed-offset header, then a trailing `Float32` data block
+(Raman files have an x block before the y block):
 
 | Offset | Type | Field |
 |--------|------|-------|
@@ -87,17 +88,18 @@ Little-endian, fixed-offset header, then a trailing `Float32` data block:
 | `0x08` | str | format id (`SPECMAN` / `SPECIRM`) |
 | `0x84` | Int32 | NPOINTS |
 | `0x88`/`0x90`/`0x98` | Float64 | FIRSTX / LASTX / DELTAX (signed) |
-| `0xA0` | UInt8 | x-unit code (`0` = cm⁻¹, `3` = nm) |
+| `0xA0` | UInt8 | x-unit code (`0` = cm⁻¹, `1` = Raman shift, `3` = nm) |
 | `0xA4` | UInt8 | y-mode code (see below) |
-| `0xC8` | Int64 | data-block length (= NPOINTS × 4) |
+| `0xC4` | Int32 | x-block length (`0` = linear grid; NPOINTS × 4 for Raman) |
+| `0xC8` | Int64 | y-block length (= NPOINTS × 4) |
 | `0x140` | str | instrument model |
 | `0x160` | str | serial number |
 | `0x180` | str | title |
-| `0x2C0` | Int32 | acquisition time (Unix epoch, UTC) |
+| `0x2C0` | Int32 | file time (Unix epoch, UTC); see the Raman note below |
 | `filesize − len` … EOF | Float32[NPOINTS] | y-data |
 
 `datatype` and `xunits` are decoded from the instrument model (`FT/IR…` →
-infrared/`1/CM`; `V-…` → UV-Vis/`NANOMETERS`, with `DATA TYPE` left blank to
+infrared/`1/CM`; `NRS-…` → Raman/`1/CM`; `V-…` → UV-Vis/`NANOMETERS`, with `DATA TYPE` left blank to
 match the V-series text export). `yunits` is decoded from the y-mode code:
 
 | `0xA4` | `YUNITS` |
@@ -107,6 +109,14 @@ match the V-series text export). `yunits` is decoded from the y-mode code:
 | `0x03` | ABSORBANCE |
 | `0x08` | INTENSITY (single-beam background) |
 | `0x09` / `0x0a` | INTENSITY (single-beam reference / sample) |
+| `0x0e` | INTENSITY (Raman CCD counts) |
+
+**Raman (NRS series).** The CCD axis is non-linear, so it is stored explicitly
+and `DELTAX` is omitted from the metadata. These settings are decoded to numeric
+metadata: `Exposure` (s), `Accumulation`, `Laser wavelength` (nm), `Laser power`
+(mW), `Grating` (lines/mm), `Resolution` (cm⁻¹), and `Center wavenumber` (cm⁻¹).
+When a spectrum is re-saved from Spectra Manager, `s.date` is the time of the
+re-save, not of the measurement.
 
 Unsupported instruments and unknown y-mode codes throw an `ArgumentError`
 naming the file. Timestamps decode as UTC (the stored epoch), unlike the CSV

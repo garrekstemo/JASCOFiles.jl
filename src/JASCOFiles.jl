@@ -5,7 +5,7 @@ Read JASCO spectrometer files into a concrete [`JASCOSpectrum`](@ref) struct:
 
 - CSV/text exports (FTIR, Raman, UV-Vis; delimiter auto-detected, SHIFT-JIS
   by default)
-- modern binary `.jws` (SPECMAN) / `.jrs` (SPECIRM) files (FTIR, UV-Vis)
+- modern binary `.jws` (SPECMAN) / `.jrs` (SPECIRM) files (FTIR, Raman, UV-Vis)
 - legacy binary `.jws` files from Spectra Manager 1.x (OLE2 container;
   FTIR and Raman) — the two binary generations share the extension and are
   distinguished by their magic bytes
