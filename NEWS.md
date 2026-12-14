@@ -1,6 +1,6 @@
 # JASCOFiles.jl release notes
 
-## Unreleased
+## 3.1.0
 
 - Modern binary `.jws`/`.jrs` files from NRS-series Raman spectrometers are now
   supported, including the non-linear x-axis and the main acquisition settings
